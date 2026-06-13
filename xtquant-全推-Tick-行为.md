@@ -8,7 +8,9 @@
 - 📎 [`ticks_20260612_091019.jsonl`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/ticks_20260612_091019.jsonl) (20 MB / 29,566 行)
   - 每行一条 JSON：`{recv, recv_epoch_ms, recv_mono, symbol, server_time, payload}`
   - 标的池：600519/600036/000001.SZ/000858/300750/300059/688981 + 上证/深成/创业板指/沪深300/科创50
-  - 来源：[Release `data-2026-06-12`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12)
+- 🐍 [`investigate_tick.py`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/investigate_tick.py) (54 KB)
+  - 采集 + 报告生成脚本，复现见 §10
+- 📦 [Release `data-2026-06-12`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12) （所有附件页面）
 
 ---
 
