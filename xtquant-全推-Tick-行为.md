@@ -1,9 +1,14 @@
 
 > 基于 `qmt-explorer/investigate_tick.py` 在 2026-06-12 09:10 - 11:30 真实订阅 12 只标的（7 股 + 5 指数）共 29,566 条 tick 的实测，目的：摸清 xtquant 全推 tick 的推送时序，给出可直接落地的日线 OHLCV 合成口径。
 >
-> 本页内容来源数据：`data/investigation/ticks_20260612_091019.jsonl`（20MB / 29,566 条）+ `summary_20260612_091019.json`。
->
 > ⚠️ 仅覆盖早盘（开盘集合竞价 + 09:30-11:30 连续竞价 + 11:30 收盘 tick）。**14:57-15:00 收盘集合竞价、15:00 闭市后状态均未覆盖**，结论中明确标注。
+
+## 原始数据下载
+
+- 📎 [`ticks_20260612_091019.jsonl`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/ticks_20260612_091019.jsonl) (20 MB / 29,566 行)
+  - 每行一条 JSON：`{recv, recv_epoch_ms, recv_mono, symbol, server_time, payload}`
+  - 标的池：600519/600036/000001.SZ/000858/300750/300059/688981 + 上证/深成/创业板指/沪深300/科创50
+  - 来源：[Release `data-2026-06-12`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12)
 
 ---
 
