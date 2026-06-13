@@ -1,7 +1,6 @@
 
 > 基于 `qmt-explorer/investigate_tick.py` 在 2026-06-12 09:10 - 11:30 真实订阅 12 只标的（7 股 + 5 指数）共 29,566 条 tick 的实测，目的：摸清 xtquant 全推 tick 的推送时序，给出可直接落地的日线 OHLCV 合成口径。
->
-> ⚠️ 仅覆盖早盘（开盘集合竞价 + 09:30-11:30 连续竞价 + 11:30 收盘 tick）。**14:57-15:00 收盘集合竞价、15:00 闭市后状态均未覆盖**，结论中明确标注。
+
 
 ## 原始数据下载
 
@@ -16,19 +15,17 @@
 
 ## 给上层应用的最短结论
 
-| 字段 | 实测可靠取法 | 验证状态 |
-|------|--------------|---------|
-| `open` | **`server_time >= 09:25:00` 之后第一条 `open > 0` 的 tick 的 `open` 字段** | ✅ 完全验证 |
-| `high` / `low` | **直接用 tick 内置 `high` / `low` 字段的最终值（取当日 max(high)/min(low)）** | ✅ 完全验证；与日线口径一致，不含集合竞价虚拟极值 |
-| `volume` / `amount` | **当日 `max(volume)` / `max(amount)`** | ✅ 完全验证 |
-| `close` | 15:00 之后第一条 tick 的 `lastPrice` | ❌ **未验证（下午段无采集）** |
-
-需要剔除的脏数据：
-
-1. `server_time = 00:00:00.000` 的订阅快照 tick（每只标的启动瞬间各 1 条）。
-2. `server_time` 在 `09:00 - 09:25:00` 之间的所有 tick 的 `volume`、`open`、`high`、`low`（这段全是 0 或虚拟撮合价）。
+1. 早盘前订阅，会收到昨天收盘数据的重放。其特点是 `server_time` 的时间字段为零点（2026-06-12 00:00:00）；
+2. 集合竞价期间（直到09:25:00， server_time），tick 数据只包含 lastPrice(现价), lastClose(前日收盘价）, open=high=low=0
+3. 集合竞价结束，个股、指数的集合竞价记录可以通过 server_time > 09:25:00，且 open != 0来获取；此时 tick数据包含了 OHL, lastPrice,volume,amount，并且 open=high=low=lastPrice
+4. 集全竞价结束到持续竞价开始之前，每个标的一般只推送一次竞价记录
+5. 连续竞价开始于09:30:00（server_time）；open 数值锁定不再更新，lastPrice 是当前看到的最新价（可理解为 close）,high/low 是交易所看到的，到该 tick 为止累积的 high/low（从集合竞价结束起），因此，它不等于 max(lastPrice)/min(lastPrice)。从 high/low 的单调递增性可以确认这一结论。
+6. 对于 n 分钟重采样，一般重采样算法对 OHLC 都有效；但是对 volume/amount，因为它们是累加值，所以，需要用 `bar.last_tick.volume - prev_bar.last_tick.volume`
+7. lastClose 是前一日前复权的收盘价，因此相当于自带了复权因子（如果知道前一日真实收盘价）。数据证据在这天的000001.sz(平安银行）记录中。tick.lastClose = 10.94, vs tushare close = 11.30；6月12日当天，确实存在每股派0.36的分红。
 
 ---
+
+以下为 AI 总结，未审核。
 
 ## 1. 数据采集环境
 
@@ -340,7 +337,6 @@ def synthesize_ohlcv(ticks, trade_day):
 1. 14:57-15:00 收盘集合竞价段 — 推送频率？字段更新规律？
 2. 15:00 闭市那一帧 — 是否有"final tick"承载收盘价？
 3. 15:00-23:59 是否有滞后推送或状态心跳？
-4. 跨自然日 0:00 时 `volume` / `amount` 是否清零？跨日订阅会不会收到上一交易日尾声 tick？
 5. 14:00 异常断线后重连，xtquant 会推什么？（断线快照 vs 实时增量）
 6. 停牌 / 新上市 / ST 标的的 `stockStatus` 与 tick 行为差异。
 
