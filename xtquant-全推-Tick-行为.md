@@ -1,4 +1,3 @@
-# xtquant 全推 Tick 行为调查（2026-06-12 早盘实测）
 
 > 基于 `qmt-explorer/investigate_tick.py` 在 2026-06-12 09:10 - 11:30 真实订阅 12 只标的（7 股 + 5 指数）共 29,566 条 tick 的实测，目的：摸清 xtquant 全推 tick 的推送时序，给出可直接落地的日线 OHLCV 合成口径。
 >
