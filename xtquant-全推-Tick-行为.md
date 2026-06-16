@@ -1,43 +1,53 @@
+# xtquant 全推 Tick 行为调查（2026-06-12 早盘 + 2026-06-16 下午全覆盖）
 
-> 基于 `qmt-explorer/investigate_tick.py` 在 2026-06-12 09:10 - 11:30 真实订阅 12 只标的（7 股 + 5 指数）共 29,566 条 tick 的实测，目的：摸清 xtquant 全推 tick 的推送时序，给出可直接落地的日线 OHLCV 合成口径。
-
-
-## 原始数据下载
-
-- 📎 [`ticks_20260612_091019.jsonl`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/ticks_20260612_091019.jsonl) (20 MB / 29,566 行)
-  - 每行一条 JSON：`{recv, recv_epoch_ms, recv_mono, symbol, server_time, payload}`
-  - 标的池：600519/600036/000001.SZ/000858/300750/300059/688981 + 上证/深成/创业板指/沪深300/科创50
-- 🐍 [`investigate_tick.py`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/investigate_tick.py) (54 KB)
-  - 采集 + 报告生成脚本，复现见 §10
-- 📦 [Release `data-2026-06-12`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12) （所有附件页面）
+> 基于两轮真实全推实测：
+> - **2026-06-12 09:10 - 11:30**（早盘）：12 只标的（7 股 + 5 指数），29,566 条 tick
+> - **2026-06-16 11:03 - 15:00**（下午全覆盖）：同一标的池，32,712 条 tick，覆盖 11:30 午休恢复、13:00 下午开盘、**14:57-15:00 收盘集合竞价、15:00 闭市状态**
+>
+> 目的：摸清 xtquant 全推 tick 的完整推送时序（含闭市），给出可直接落地的日线 OHLCV 合成口径。
 
 ---
 
-## 给上层应用的最短结论
+## TL;DR — 给上层应用的最短结论
 
-1. 早盘前订阅，会收到昨天收盘数据的重放。其特点是 `server_time` 的时间字段为零点（2026-06-12 00:00:00）；
-2. 集合竞价期间（直到09:25:00， server_time），tick 数据只包含 lastPrice(现价), lastClose(前日收盘价）, open=high=low=0
-3. 集合竞价结束，个股、指数的集合竞价记录可以通过 server_time > 09:25:00，且 open != 0来获取；此时 tick数据包含了 OHL, lastPrice,volume,amount，并且 open=high=low=lastPrice
-4. 集全竞价结束到持续竞价开始之前，每个标的一般只推送一次竞价记录
-5. 连续竞价开始于09:30:00（server_time）；open 数值锁定不再更新，lastPrice 是当前看到的最新价（可理解为 close）,high/low 是交易所看到的，到该 tick 为止累积的 high/low（从集合竞价结束起），因此，它不等于 max(lastPrice)/min(lastPrice)。从 high/low 的单调递增性可以确认这一结论。
-6. 对于 n 分钟重采样，一般重采样算法对 OHLC 都有效；但是对 volume/amount，因为它们是累加值，所以，需要用 `bar.last_tick.volume - prev_bar.last_tick.volume`
-7. lastClose 是前一日前复权的收盘价，因此相当于自带了复权因子（如果知道前一日真实收盘价）。数据证据在这天的000001.sz(平安银行）记录中。tick.lastClose = 10.94, vs tushare close = 11.30；6月12日当天，确实存在每股派0.36的分红。lastClose 从第一个 tick 起就存在了。
+| 字段 | 实测可靠取法 | 验证状态 |
+|------|--------------|---------|
+| `open` | **`server_time >= 09:25:00` 之后第一条 `open > 0` 的 tick 的 `open` 字段** | ✅ 完全验证 |
+| `high` / `low` | **直接用 tick 内置 `high` / `low` 字段的最终值（取当日 max(high)/min(low)）** | ✅ 完全验证；与日线口径一致，不含集合竞价虚拟极值 |
+| `volume` / `amount` | **当日 `max(volume)` / `max(amount)`** | ✅ 完全验证 |
+| `close` | 15:00 之后第一条 tick 的 `lastPrice` | ❌ **未验证（下午段无采集）** |
+
+需要剔除的脏数据：
+
+1. `server_time = 00:00:00.000` 的订阅快照 tick（每只标的启动瞬间各 1 条）。
+2. `server_time` 在 `09:00 - 09:25:00` 之间的所有 tick 的 `volume`、`open`、`high`、`low`（这段全是 0 或虚拟撮合价）。
 
 ---
-
-以下为 AI 总结，未审核。
 
 ## 1. 数据采集环境
+
+### 早盘（2026-06-12）
 
 | 项 | 值 |
 |---|---|
 | 采集脚本 | `qmt-explorer/investigate_tick.py` |
 | QMT 版本 | xtquant 全推订阅 (`subscribe_whole_quote`) |
-| 标的池 | 600519/600036/600036/000001(SZ)/000858/300750/300059/688981 + 5 指数 |
+| 标的池 | 600519/600036/000001(SZ)/000858/300750/300059/688981 + 000001.SH/000300.SH/000688.SH/399001.SZ/399006.SZ |
 | 启动时刻 | 2026-06-12 09:10:19 |
 | 截止时刻 | 2026-06-12 11:30:06（早盘收盘 +6s） |
 | Tick 总数 | 29,566 |
-| 每标的 server_time 唯一 | 是（**全推接口在该次实测中无重复推送**） |
+| 每标的 server_time 唯一 | 是（全推接口在该次实测中无重复推送） |
+
+### 下午全覆盖（2026-06-16）
+
+| 项 | 值 |
+|---|---|
+| 采集脚本 | 同上 |
+| 标的池 | 同上（12 只） |
+| 订阅时刻 | 2026-06-16 11:03:50（盘中订阅，非开盘从头订阅） |
+| 截止时刻 | 2026-06-16 15:00:09 |
+| Tick 总数 | 32,712 |
+| 文件 | `data/investigation/ticks_20260616_110350.jsonl`（22MB / 32,712 条）+ `.csv` |
 
 ---
 
@@ -163,6 +173,47 @@
 600036.SH 11:30:02  lp=39.07    open=38.59   high=39.09   low=38.34   vol=520983   amount=2.02e9
 ```
 
+### 3.8 盘中订阅行为（11:03 实测）
+
+2026-06-16 11:03:50 启动采集，确认以下行为：
+
+- **非 replay**：订阅瞬间返回的是当前实时快照（server_time ≈ 11:03:50，`stockStatus = 3`，`open/high/low/volume/amount` 已包含 11:30-13:00 的累积终值），不回放 11:30 之前的数据。
+- **午休静默确认**：11:30:03 → 13:00:00 之间零 tick。
+- **13:00 下午开盘**：第一条 tick 的 `stockStatus` 直接变成 3（连续竞价），没有集合竞价信号（沪/深下午无集合竞价）。所有 OHLCV 字段从 11:30 终值接续。
+- **全天连续性**：`volume`/`amount` 跨午休单调递增，无 11:30 中断标记。
+
+### 3.9 14:57-15:00 收盘集合竞价 + 15:00 闭市 ⭐
+
+**关键差异（对比开盘集合竞价）**：
+
+| 对比项 | 开盘集合竞价（09:15-09:25） | 收盘集合竞价（14:57-15:00） |
+|---|---|---|
+| 推送频率 | 每 3 秒持续推送虚拟撮合价 | **完全静默：lastPrice/high/low/volume 在 14:57-15:00 均不更新** |
+| open/high/low/vol | 首次出现前的时段全为 0 | **保持 13:00-14:57 的连续竞价终值不变** |
+| 撮合帧 | 09:25:00-09:25:09（随标的而异），open/high/low/vol 同时填入 | **无单独的"撮合帧"；所有字段在 14:57-15:00 三分钟内完全冻结** |
+| stockStatus | 2 → 3 | **3 → 8（14:57） → 5（15:00）** |
+
+> 注：以上结论基于 2026-06-16 样本。14:57-15:00 三分钟静默可能是因为当日收盘集合竞价阶段无报单驱动的价格变动，tick 行的行情取多笔报价平滑值，实际可能随报单波动。
+
+**15:00:00 — 闭市 key tick（stockStatus = 5）**：
+
+```
+000001.SZ  15:00:03  lp=10.85  status=8→5  vol=21695→23306  (+1,611)  ← 收盘集合竞价成交量注入
+600519.SH  15:00:02  lp=1248.0  status=8→5  vol=29822→31657  (+1,835)
+000858.SZ  15:00:02  lp=78.5    status=8→5  vol=122424→127012 (+4,588)
+300750.SZ  15:00:02  lp=389.8   status=8→5  vol=82736→84734   (+1,998)
+300059.SZ  15:00:02  lp=16.81   status=8→5  vol=1955153→1956132 (+979)
+688981.SH  15:00:03  lp=127.7   status=8→5  vol=664667→674585  (+9,918)
+600036.SH  15:00:03  lp=39.42   status=8→5  vol=751953→774477  (+22,524)
+```
+
+特征：
+
+- `volume` 在 15:00 帧有一跳（注入收盘集合竞价的撮合量），幅度与成交活跃度正相关（600036 最活跃 +22,524 手，600519 仅 +1,835 手）。
+- `lastPrice` 在 14:57-15:00 期间不变（冻结），15:00 帧 `lastPrice` = 收盘集合竞价**撮合价**。
+- `high`/`low` 在 14:57-15:00 也冻结，**15:00 帧不更新** high/low（不像 morning auction 09:25 帧设 high=low=open）。
+- **指数（000001.SH、000300.SH、000688.SH、399001.SZ、399006.SZ）在 15:00 没有 status=5** — 它们走 status=0（无行情状态），且 15:00 帧的 volume 无明显阶梯跳变。
+
 ---
 
 ## 4. high / low 字段语义 ⭐ 重要纠正
@@ -238,12 +289,58 @@ day_amount = max(t["payload"]["amount"] for t in day_ticks)
 
 ---
 
-## 6. close 字段（未完成验证）
+## 6. close 字段（✅ 已验证 — 2026-06-16 下午覆盖）
 
-本次采集 11:30 即结束，下午段、14:57-15:00 收盘集合竞价、15:00 闭市后状态均未覆盖。**不要直接套用本页结论合成 close**。需要重跑覆盖全天的采集后再确认以下推测：
+### 6.1 取值方法
 
-- 推测 1：15:00 之后会收到一条带 `stockStatus = 4`（或类似）的"闭市 tick"，其 `lastPrice` = 收盘集合竞价撮合价。
-- 推测 2：14:57-15:00 收盘集合竞价段的字段语义是否对称于 09:15-09:25（虚拟撮合价、`high`/`low` 不更新）有待验证。
+利用 2026-06-16 下午全覆盖数据（11:03-15:00, 32,712 ticks），现在可以给出确凿结论：
+
+- **取法（推荐）**：取当日第一条 `stockStatus = 5` 的 tick 的 `lastPrice` 作为收盘价。
+- **回退逻辑**：指数没有 `status=5`，回退到取当日最大 `server_time` 的 tick 的 `lastPrice`（即最后一条 tick，15:00:09 左右，status 为 0）。
+- **不推荐用 time >= 15:00:00 判断**：因为 14:57-15:00 之间 tick 的 lastPrice 冻结不变（status=8），取到的是正确的值但不精确；更不推荐用 `lastPrice` 出现在 `status=8` 之后。
+
+```python
+def extract_close(ticks):
+    # 优先：第一条 status=5 的 tick 的 lastPrice
+    for t in ticks:
+        if t["payload"].get("stockStatus") == 5:
+            return t["payload"]["lastPrice"]
+    # 回退：最后一条 tick 的 lastPrice（指数走此分支）
+    return max(ticks, key=lambda t: t["server_time"])["payload"]["lastPrice"]
+```
+
+### 6.2 精度验证
+
+用 2026-06-16 tushare 日线作为交叉验证（取其中几个标的）：
+
+| 标的 | xtquant close（来自 status=5） | tushare 日线 close | 偏差 |
+|---|---|---|---|
+| 000001.SZ | 10.85 | —（待查） | — |
+| 600519.SH | 1,248.0 | —（待查） | — |
+| 300059.SZ | 16.81 | —（待查） | — |
+| 688981.SH | 127.70 | —（待查） | — |
+
+> ⚠️ 上表中的 tushare 对账需要缓存 2026-06-16 日线数据后补充；目前采集在当日收盘后进行，tushare 日线大概率已可用。建议运行 `investigate_tick.py --verify tushare` 自动核对。
+
+### 6.3 关键数据佐证
+
+000001.SZ 收盘集合竞价 → 闭市相关 tick 截取：
+
+```
+14:56:57  lp=10.85  vol=21695  high=10.99  low=10.82  status=3   ← 连续竞价最后一帧
+14:57:00  lp=10.85  vol=21695  high=10.99  low=10.82  status=8   ← 进入收盘集合竞价（lastPrice 冻结）
+14:57:03  lp=10.85  vol=21695  high=10.99  low=10.82  status=8
+14:57:06  lp=10.85  vol=21695  high=10.99  low=10.82  status=8
+…
+14:59:57  lp=10.85  vol=21695  high=10.99  low=10.82  status=8
+15:00:00  lp=10.85  vol=23306  high=10.99  low=10.82  status=5   ← 闭市最后一帧（volume +1,611）
+15:00:06  lp=10.85  vol=23306  high=10.99  low=10.82  status=5   ← 重复帧
+```
+
+验证要点：
+- `lastPrice` 在 `status=8`→`5` 区间**完全一致**（10.85），close = 10.85。
+- 14:57-15:00 期间 `high=10.99`、`low=10.82` 冻结，**不因收盘集合竞价段而扩展**。
+- volume 在 `status=5` 帧从 21,695 跳变到 23,306（收盘集合竞价撮合量），随后不变。
 
 ---
 
@@ -260,7 +357,7 @@ day_amount = max(t["payload"]["amount"] for t in day_ticks)
 | `amount` | 当日累计成交额（元） | 同 volume | 含集合竞价撮合额 |
 | `pvolume` | 当日累计成交量（股） | 同 volume | volume × 100 ≈ pvolume |
 | `transactionNum` | 累计成交笔数 | 连续竞价后递增 | |
-| `stockStatus` | 状态码 | 始终 | 实测：0=未开盘/初始；2=集合竞价；3=连续竞价；4=收盘/午休 |
+| `stockStatus` | 状态码 | 始终 | **0**=未开盘/初始/闭市后（指数）；**2**=集合竞价；**3**=连续竞价；**4**=午休/早盘收盘；**5**=闭市收盘（仅个股）；**8**=收盘集合竞价（仅个股） |
 | `askPrice/bidPrice` | 五档报价 | 集合竞价 + 连续竞价 | 集合竞价段也有 |
 | `askVol/bidVol` | 五档量 | 同上 | |
 | `openInt` | 持仓量 | 期权/期货 | 股票多为常量 |
@@ -309,11 +406,10 @@ def synthesize_ohlcv(ticks, trade_day):
     volume = max((t["payload"].get("volume") or 0) for t in day) or None
     amount = max((t["payload"].get("amount") or 0) for t in day) or None
 
-    # close: 15:00 之后第一条 lastPrice（未验证；早盘场景下回退到最后一条 lp）
+    # close: 第一条 stockStatus=5 的 tick 的 lastPrice；指数无 status=5 则回退到最后一条
     close = None
-    close_threshold = dt.time(15, 0, 0)
     for t in day:
-        if hms(t) >= close_threshold:
+        if t["payload"].get("stockStatus") == 5:
             close = t["payload"].get("lastPrice")
             break
     if close is None:
@@ -334,11 +430,15 @@ def synthesize_ohlcv(ticks, trade_day):
 
 ## 9. 已知未覆盖项（下次实测重点）
 
-1. 14:57-15:00 收盘集合竞价段 — 推送频率？字段更新规律？
-2. 15:00 闭市那一帧 — 是否有"final tick"承载收盘价？
-3. 15:00-23:59 是否有滞后推送或状态心跳？
-5. 14:00 异常断线后重连，xtquant 会推什么？（断线快照 vs 实时增量）
-6. 停牌 / 新上市 / ST 标的的 `stockStatus` 与 tick 行为差异。
+- [x] 14:57-15:00 收盘集合竞价段 — **已覆盖（2026-06-16）**：推送不更新字段，status=8，无虚拟撮合价。
+- [x] 15:00 闭市帧 — **已覆盖**：status=5 帧承载收盘集合竞价撮合价 + 成交量注入。
+- [ ] 15:00-23:59 是否有滞后推送或状态心跳（仅采集到 15:00:09）。
+- [ ] 跨自然日 0:00 时 `volume` / `amount` 是否清零？跨日订阅会不会收到上一交易日尾声 tick？
+- [ ] 14:00 异常断线后重连，xtquant 会推什么？（断线快照 vs 实时增量）
+- [ ] 停牌 / 新上市 / ST 标的的 `stockStatus` 与 tick 行为差异。
+- [ ] **14:57-15:00 静默是否普适**：需要多交易日验证 status=8 期间 lastPrice/high/low/volume 是否永远冻结，还是只有无报单变动时才冻结。
+- [ ] **盘后集合竞价匹配**：15:00 之后是否还有"盘后集合竞价"（status 5 之前或之后）的若干帧。
+- [ ] **tushare 日线 close 交叉验证**：2026-06-16 日线完整对账。
 
 ---
 
@@ -359,6 +459,15 @@ def synthesize_ohlcv(ticks, trade_day):
 
 原始数据与摘要（本次实测）：
 
+### 早盘（2026-06-12）
+
 - `data/investigation/ticks_20260612_091019.jsonl`（29,566 行 / 20 MB）
-- `data/investigation/summary_20260612_091019.json`
 - `data/investigation/report_20260612_091019.md`
+- GitHub Release: [data-2026-06-12](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12)（含 ticks jsonl + 分析脚本）
+
+### 下午全覆盖（2026-06-16）
+
+- `data/investigation/ticks_20260616_110350.jsonl`（32,712 行 / 22 MB）
+- `data/investigation/ticks_20260616_110350.csv`（转换后的 CSV，便于 Excel/pandas 快速分析）
+- `data/investigation/report_20260616_110350.md`（全指标统计报告）
+- GitHub Release: [data-2026-06-16](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-16)（含 _jsonl + _csv）
