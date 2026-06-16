@@ -8,21 +8,40 @@
 
 ---
 
-## TL;DR — 给上层应用的最短结论
+## 原始数据下载
 
-| 字段 | 实测可靠取法 | 验证状态 |
-|------|--------------|---------|
-| `open` | **`server_time >= 09:25:00` 之后第一条 `open > 0` 的 tick 的 `open` 字段** | ✅ 完全验证 |
-| `high` / `low` | **直接用 tick 内置 `high` / `low` 字段的最终值（取当日 max(high)/min(low)）** | ✅ 完全验证；与日线口径一致，不含集合竞价虚拟极值 |
-| `volume` / `amount` | **当日 `max(volume)` / `max(amount)`** | ✅ 完全验证 |
-| `close` | 15:00 之后第一条 tick 的 `lastPrice` | ❌ **未验证（下午段无采集）** |
+### 早盘（2026-06-12）
 
-需要剔除的脏数据：
+- 📎 [`ticks_20260612_091019.jsonl`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/ticks_20260612_091019.jsonl) (20 MB / 29,566 行)
+  - 每行一条 JSON：`{recv, recv_epoch_ms, recv_mono, symbol, server_time, payload}`
+  - 标的池：600519/600036/000001.SZ/000858/300750/300059/688981 + 上证/深成/创业板指/沪深300/科创50
+- 🐍 [`investigate_tick.py`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-12/investigate_tick.py) (54 KB)
+  - 采集 + 报告生成脚本，复现见 §10
+- 📦 [Release `data-2026-06-12`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12)（所有附件页面）
 
-1. `server_time = 00:00:00.000` 的订阅快照 tick（每只标的启动瞬间各 1 条）。
-2. `server_time` 在 `09:00 - 09:25:00` 之间的所有 tick 的 `volume`、`open`、`high`、`low`（这段全是 0 或虚拟撮合价）。
+### 下午全覆盖（2026-06-16）
+
+- 📎 [`ticks_20260616_110350.jsonl`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-16/ticks_20260616_110350.jsonl) (22 MB / 32,712 行)
+  - 同一标的池，覆盖 11:03-15:00（含 14:57-15:00 收盘集合竞价 + 15:00 闭市）
+- 📎 [`ticks_20260616_110350.csv`](https://github.com/zillionare/qmt-gateway/releases/download/data-2026-06-16/ticks_20260616_110350.csv) (25 MB / CSV 转换，便于 Excel/pandas 快速分析)
+- 🐍 同 `investigate_tick.py` 脚本即可处理：`--ticks-file ticks_20260616_110350.jsonl --trade-day 2026-06-16`
+- 📦 [Release `data-2026-06-16`](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-16)（所有附件页面）
 
 ---
+
+## 给上层应用的最短结论
+
+1. 早盘前订阅，会收到昨天收盘数据的重放。其特点是 `server_time` 的时间字段为零点（2026-06-12 00:00:00）；
+2. 集合竞价期间（直到09:25:00， server_time），tick 数据只包含 lastPrice(现价), lastClose(前日收盘价）, open=high=low=0
+3. 集合竞价结束，个股、指数的集合竞价记录可以通过 server_time > 09:25:00，且 open != 0来获取；此时 tick数据包含了 OHL, lastPrice,volume,amount，并且 open=high=low=lastPrice
+4. 集全竞价结束到持续竞价开始之前，每个标的一般只推送一次竞价记录
+5. 连续竞价开始于09:30:00（server_time）；open 数值锁定不再更新，lastPrice 是当前看到的最新价（可理解为 close）,high/low 是交易所看到的，到该 tick 为止累积的 high/low（从集合竞价结束起），因此，它不等于 max(lastPrice)/min(lastPrice)。从 high/low 的单调递增性可以确认这一结论。
+6. 对于 n 分钟重采样，一般重采样算法对 OHLC 都有效；但是对 volume/amount，因为它们是累加值，所以，需要用 `bar.last_tick.volume - prev_bar.last_tick.volume`
+7. lastClose 是前一日前复权的收盘价，因此相当于自带了复权因子（如果知道前一日真实收盘价）。数据证据在这天的000001.sz(平安银行）记录中。tick.lastClose = 10.94, vs tushare close = 11.30；6月12日当天，确实存在每股派0.36的分红。lastClose 从第一个 tick 起就存在了。
+
+---
+
+以下为 AI 总结，未审核。
 
 ## 1. 数据采集环境
 
@@ -457,17 +476,10 @@ def synthesize_ohlcv(ticks, trade_day):
     --trade-day 2026-06-12
 ```
 
-原始数据与摘要（本次实测）：
+复现命令（下午数据）：
 
-### 早盘（2026-06-12）
-
-- `data/investigation/ticks_20260612_091019.jsonl`（29,566 行 / 20 MB）
-- `data/investigation/report_20260612_091019.md`
-- GitHub Release: [data-2026-06-12](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-12)（含 ticks jsonl + 分析脚本）
-
-### 下午全覆盖（2026-06-16）
-
-- `data/investigation/ticks_20260616_110350.jsonl`（32,712 行 / 22 MB）
-- `data/investigation/ticks_20260616_110350.csv`（转换后的 CSV，便于 Excel/pandas 快速分析）
-- `data/investigation/report_20260616_110350.md`（全指标统计报告）
-- GitHub Release: [data-2026-06-16](https://github.com/zillionare/qmt-gateway/releases/tag/data-2026-06-16)（含 _jsonl + _csv）
+```bash
+.venv/Scripts/python.exe investigate_tick.py --report-only \
+    --ticks-file data/investigation/ticks_20260616_110350.jsonl \
+    --trade-day 2026-06-16
+```
